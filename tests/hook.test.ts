@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   compactSession,
   decisionLog,
@@ -155,6 +155,7 @@ describe('hook config', () => {
       minReductionRatio: 0.45,
       requireKeepSignal: false,
       measureNativeSummary: false,
+      logDecisions: false,
     });
     expect(
       resolveHookConfig({ apiKey: 'k', keepThreshold: 0.3, maxStateTokens: 1000, model: 'jev-x', goal: 'g', compactAtPercent: 'no' }),
@@ -168,6 +169,7 @@ describe('hook config', () => {
       minReductionRatio: 0.45,
       requireKeepSignal: false,
       measureNativeSummary: false,
+      logDecisions: false,
     });
   });
 
@@ -401,6 +403,10 @@ describe('hook config from the environment (parity B)', () => {
     expect(
       resolveHookConfig({}, { FAST_JEV_MEASURE_NATIVE_SUMMARY: 'yes' }).measureNativeSummary,
     ).toBe(true);
+    expect(resolveHookConfig({}, { FAST_JEV_LOG_DECISIONS: 'yes' }).logDecisions).toBe(true);
+    expect(
+      resolveHookConfig({ logDecisions: false }, { FAST_JEV_LOG_DECISIONS: 'true' }).logDecisions,
+    ).toBe(false);
   });
 
   it('still defaults when neither option nor environment sets a knob', () => {
@@ -414,6 +420,7 @@ describe('hook config from the environment (parity B)', () => {
       FAST_JEV_PRESERVE_RECENT: '3',
       FAST_JEV_KEEP_THRESHOLD: '0.4',
       FAST_JEV_REQUIRE_KEEP_SIGNAL: 'true',
+      FAST_JEV_LOG_DECISIONS: 'true',
     };
     const $ = { env: { get: async (name: string) => values[name] } };
     const env = await readEnvConfig($ as never);
@@ -421,6 +428,168 @@ describe('hook config from the environment (parity B)', () => {
     expect(env['FAST_JEV_PRESERVE_RECENT']).toBe('3');
     expect(env['FAST_JEV_KEEP_THRESHOLD']).toBe('0.4');
     expect(env['FAST_JEV_REQUIRE_KEEP_SIGNAL']).toBe('true');
+    expect(env['FAST_JEV_LOG_DECISIONS']).toBe('true');
     expect(env['FAST_JEV_COOLDOWN_TOKENS']).toBeUndefined();
+  });
+});
+
+type HookHandler = (...args: any[]) => Promise<unknown>;
+
+/** Captures the handlers `register` installs, so tests can drive them directly. */
+function hookHandlers(options: Record<string, unknown> = {}): Map<string, HookHandler> {
+  const handlers = new Map<string, HookHandler>();
+  const on = (name: string, handler: HookHandler) => {
+    handlers.set(name, handler);
+  };
+  register(on as never, options as never);
+  return handlers;
+}
+
+type HookFetch = (
+  url: string,
+  init?: { body?: string },
+) => Promise<{ status: number; ok: boolean; text: string }>;
+
+function hookHost(overrides: {
+  env?: Record<string, string>;
+  percent?: number;
+  compactError?: Error;
+  commandError?: Error;
+  fetch?: HookFetch;
+} = {}) {
+  const logs: string[] = [];
+  const compact = vi.fn(async () => {
+    if (overrides.compactError) throw overrides.compactError;
+  });
+  const commandRun = vi.fn(async (_args: unknown) => {
+    if (overrides.commandError) throw overrides.commandError;
+    return { text: '' };
+  });
+  const next = vi.fn(async (event: unknown) => event);
+  const $ = {
+    env: { get: async (name: string) => overrides.env?.[name] },
+    settings: { read: async () => ({ env: {} }) },
+    session: {
+      usage: async () => ({ context: { percent: overrides.percent ?? 90, tokens: 90000 } }),
+      compact,
+    },
+    ui: {
+      log: (text: string) => {
+        logs.push(text);
+      },
+      toast: () => {},
+    },
+    command: { run: commandRun },
+    http: {
+      fetch:
+        overrides.fetch ?? (async () => ({ status: 200, ok: true, text: '{"answers":{}}' })),
+    },
+    fs: { read: async () => '', write: async () => {} },
+  };
+  return { $, logs, compact, commandRun, next };
+}
+
+async function compactLogs(
+  options: Record<string, unknown>,
+  env: Record<string, string> = {},
+): Promise<string[]> {
+  const handler = hookHandlers(options).get('session.compact')!;
+  const { $, logs, next } = hookHost({ env, fetch: jevFetch(() => 0.9) });
+  await handler($, { messages: transcript(), trigger: 'manual', instructions: '' }, next);
+  return logs;
+}
+
+describe('per-call decision log', () => {
+  const base = { apiKey: 'k', preserveRecentMessages: 1 };
+  const decisions = (logs: string[]) => logs.filter((line) => line.startsWith('decisions'));
+
+  it('stays silent by default', async () => {
+    expect(decisions(await compactLogs(base))).toEqual([]);
+  });
+
+  it('emits decision lines when the plugin option is on', async () => {
+    const lines = decisions(await compactLogs({ ...base, logDecisions: true }));
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines[0]).toMatch(/^decisions(:| \()/);
+  });
+
+  it('turns on from FAST_JEV_LOG_DECISIONS', async () => {
+    expect(decisions(await compactLogs(base, { FAST_JEV_LOG_DECISIONS: 'true' })).length).toBeGreaterThan(0);
+  });
+
+  it('lets an explicit option beat the environment', async () => {
+    expect(
+      decisions(await compactLogs({ ...base, logDecisions: false }, { FAST_JEV_LOG_DECISIONS: 'true' })),
+    ).toEqual([]);
+  });
+});
+
+describe('headless auto-compact guards', () => {
+  const headless = 'auto-compact unavailable in headless session';
+  const event = { agentId: 'a1' };
+  const queued = (logs: string[]) =>
+    logs.filter((line) => line.startsWith('auto-compact queued as /compact for this headless session ('));
+
+  it('queues /compact once and skips later turns', async () => {
+    const handler = hookHandlers().get('turn.complete')!;
+    const { $, logs, compact, commandRun, next } = hookHost({ compactError: new Error(headless) });
+    await handler($, event, next);
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(commandRun).toHaveBeenCalledTimes(1);
+    expect(commandRun).toHaveBeenCalledWith({ command: 'compact' });
+    expect(queued(logs)).toEqual([
+      `auto-compact queued as /compact for this headless session (${headless})`,
+    ]);
+    expect(logs.some((line) => line.startsWith('auto-compact skipped ('))).toBe(false);
+
+    await handler($, event, next);
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(commandRun).toHaveBeenCalledTimes(1);
+    expect(queued(logs)).toHaveLength(1);
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
+  it('catches and logs a failing queued command', async () => {
+    const handler = hookHandlers().get('turn.complete')!;
+    const { $, logs, commandRun } = hookHost({
+      compactError: new Error(headless),
+      commandError: new Error('no such command'),
+    });
+    await handler($, event, async () => undefined);
+    expect(commandRun).toHaveBeenCalledTimes(1);
+    expect(queued(logs)).toHaveLength(1);
+    expect(logs).toContain('auto-compact /compact failed (no such command)');
+  });
+
+  it('logs and retries other compact errors', async () => {
+    const handler = hookHandlers().get('turn.complete')!;
+    const { $, logs, compact, commandRun, next } = hookHost({
+      compactError: new Error('network down'),
+    });
+    await handler($, event, next);
+    await handler($, event, next);
+    expect(compact).toHaveBeenCalledTimes(2);
+    expect(commandRun).not.toHaveBeenCalled();
+    expect(logs).toEqual(['auto-compact skipped (network down)', 'auto-compact skipped (network down)']);
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the success path unchanged', async () => {
+    const handler = hookHandlers().get('turn.complete')!;
+    const { $, logs, compact, commandRun, next } = hookHost();
+    await handler($, event, next);
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(commandRun).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not compact below the configured threshold', async () => {
+    const handler = hookHandlers().get('turn.complete')!;
+    const { $, compact, commandRun, next } = hookHost({ percent: 10 });
+    await handler($, event, next);
+    expect(compact).not.toHaveBeenCalled();
+    expect(commandRun).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });

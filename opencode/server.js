@@ -968,7 +968,8 @@ var NUMERIC_ENV = [
 ];
 var BOOL_ENV = [
   ["FAST_JEV_REQUIRE_KEEP_SIGNAL", "requireKeepSignal"],
-  ["FAST_JEV_MEASURE_NATIVE_SUMMARY", "measureNativeSummary"]
+  ["FAST_JEV_MEASURE_NATIVE_SUMMARY", "measureNativeSummary"],
+  ["FAST_JEV_LOG_DECISIONS", "logDecisions"]
 ];
 function envNumber(value) {
   if (value === void 0 || value.trim() === "") return void 0;

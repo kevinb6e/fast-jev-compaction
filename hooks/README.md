@@ -54,11 +54,16 @@ The plugin declares these `userConfig` values in
 | `minReductionRatio` | `0.45` |
 | `requireKeepSignal` | `false` |
 | `measureNativeSummary` | `false` |
+| `logDecisions` | `false` |
 | `metricsPath` | unset |
 | `maxStateTokens` | `25000` |
 | `maxRequestTokens` | `30000` |
-| `truncateHeadChars` | `300` |
+| `truncateHeadChars` | `150` |
 | `model` | resolved provider's |
+
+Each boolean knob, including `logDecisions`, is read from the plugin option
+first, then its `FAST_JEV_*` environment variable (`FAST_JEV_LOG_DECISIONS`
+here), then the default in the table.
 
 The key can be supplied as the sensitive `apiKey` plugin option or through
 `TYPESAFE_API_KEY` / `OPENROUTER_API_KEY` / `OPENCODE_API_KEY`, and
@@ -86,10 +91,10 @@ an endpoint exported for another tool; the toast names the host it went to. See
 the root README, "Providers".
 
 Every option except `apiKey`, `compactAtPercent`, `minReductionRatio`,
-`requireKeepSignal`, `measureNativeSummary`, `metricsPath` and `model` is
-passed straight to the library; see the root README for what they do. The
-event's `instructions` (whatever the user typed after `/compact`) are carried
-into the state's goal, so the decisions know what the compaction is for. The
+`requireKeepSignal`, `measureNativeSummary`, `logDecisions`, `metricsPath` and
+`model` is passed straight to the library; see the root README for what they
+do. The event's `instructions` (whatever the user typed after `/compact`) are
+carried into the state's goal, so the decisions know what the compaction is for. The
 `session.compact` hook runs the Jev requests concurrently. If Jev fails, the
 response is malformed, the key is unavailable, the history cannot be fitted
 into the state budget, or the estimated reduction is below `minReductionRatio`,
@@ -101,10 +106,13 @@ reduction the library can produce, and the one that leaves the narration with
 no evidence behind it — is applied. Set `requireKeepSignal` to `true` to fall
 back instead, so an install that worked before may summarize more often. The
 outcome is shown as a toast and logged with the reduction, per-reason counts,
-state size and request count; a per-call `decisions:` line with both
-probabilities is logged for diagnosis. The `turn.complete` hook requests
-compaction when `context.percent` reaches `compactAtPercent`, with an
-in-flight guard.
+state size and request count. With `logDecisions` on, a per-call `decisions:`
+line with both probabilities is logged for diagnosis; it is off by default. The
+`turn.complete` hook requests compaction when `context.percent` reaches
+`compactAtPercent`, with an in-flight guard. If the engine refuses
+`$.session.compact()` because the session is headless, the hook queues
+`/compact` once, logs it, and stops requesting auto-compact on later turns;
+other errors are logged and retried.
 
 ## Measurement
 

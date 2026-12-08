@@ -45,6 +45,7 @@ const HOOK_DEFAULTS = {
   minReductionRatio: 0.45,
   requireKeepSignal: false,
   measureNativeSummary: false,
+  logDecisions: false,
 };
 
 export type HookFetchInit = {
@@ -70,6 +71,7 @@ export type HookConfig = CompactOptions & {
   minReductionRatio: number;
   requireKeepSignal: boolean;
   measureNativeSummary: boolean;
+  logDecisions: boolean;
   metricsPath?: string;
 };
 
@@ -121,6 +123,7 @@ export function resolveHookConfig(
     minReductionRatio: num('minReductionRatio', HOOK_DEFAULTS.minReductionRatio),
     requireKeepSignal: bool('requireKeepSignal', HOOK_DEFAULTS.requireKeepSignal),
     measureNativeSummary: bool('measureNativeSummary', HOOK_DEFAULTS.measureNativeSummary),
+    logDecisions: bool('logDecisions', HOOK_DEFAULTS.logDecisions),
   };
   const model = optionString(options, 'model');
   if (model) config.model = model;
@@ -158,6 +161,7 @@ export async function readEnvConfig($: {
     FAST_JEV_MIN_REDUCTION: await $.env.get('FAST_JEV_MIN_REDUCTION').catch(() => undefined),
     FAST_JEV_REQUIRE_KEEP_SIGNAL: await $.env.get('FAST_JEV_REQUIRE_KEEP_SIGNAL').catch(() => undefined),
     FAST_JEV_MEASURE_NATIVE_SUMMARY: await $.env.get('FAST_JEV_MEASURE_NATIVE_SUMMARY').catch(() => undefined),
+    FAST_JEV_LOG_DECISIONS: await $.env.get('FAST_JEV_LOG_DECISIONS').catch(() => undefined),
   };
 }
 
@@ -558,6 +562,7 @@ async function contextFigures($: {
 
 export const register: Register = (on: On, options: PluginOptions) => {
   let compacting = false;
+  let headlessQueued = false;
 
   on('session.compact', async ($, event, next) => {
     const configured = resolveHookConfig(options, await readEnvConfig($));
@@ -581,7 +586,9 @@ export const register: Register = (on: On, options: PluginOptions) => {
         const response = await $.http.fetch(url, init);
         return { status: response.status, ok: response.ok, text: response.text };
       });
-      for (const line of decisionLogLines(result)) $.ui.log(line);
+      if (config.logDecisions) {
+        for (const line of decisionLogLines(result)) $.ui.log(line);
+      }
       const host = endpointHost(
         resolveJevEndpoint({ provider: config.provider, baseUrl: config.baseUrl }).url,
       );
@@ -663,7 +670,7 @@ export const register: Register = (on: On, options: PluginOptions) => {
   });
 
   on('turn.complete', async ($, event: TurnCompleteInput, next) => {
-    if (compacting) return next(event);
+    if (compacting || headlessQueued) return next(event);
     const configured = resolveHookConfig(options, await readEnvConfig($));
     try {
       const { context } = await $.session.usage();
@@ -671,9 +678,24 @@ export const register: Register = (on: On, options: PluginOptions) => {
       compacting = true;
       await $.session.compact();
     } catch (error) {
-      $.ui.log(
-        `auto-compact skipped (${error instanceof Error ? error.message : String(error)})`,
-      );
+      const reason = error instanceof Error ? error.message : String(error);
+      if (reason.toLowerCase().includes('headless')) {
+        // A headless session cannot be compacted directly; queue /compact once
+        // and stop asking on later turns of this plugin instance.
+        headlessQueued = true;
+        $.ui.log(`auto-compact queued as /compact for this headless session (${reason})`);
+        try {
+          await $.command.run({ command: 'compact' });
+        } catch (commandError) {
+          $.ui.log(
+            `auto-compact /compact failed (${
+              commandError instanceof Error ? commandError.message : String(commandError)
+            })`,
+          );
+        }
+      } else {
+        $.ui.log(`auto-compact skipped (${reason})`);
+      }
     } finally {
       compacting = false;
     }

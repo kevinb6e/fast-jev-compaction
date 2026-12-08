@@ -57,14 +57,16 @@ describe('env-config', () => {
   // names every other adapter falls back to are one list. If a harness drifts,
   // a value exported once in a shell profile would silently stop reaching it.
   // Some knobs are host-only and omp cannot honor them (no native-summary
-  // measurement, no per-adapter cooldown/trigger percent, library char floors);
-  // those are excluded from the omp assertion but still shared by name.
+  // measurement, no per-adapter cooldown/trigger percent, library char floors,
+  // no UI decision log); those are excluded from the omp assertion but still
+  // shared by name.
   const OMP_UNAWARE = new Set([
     'FAST_JEV_INJECTED_MIN_CHARS',
     'FAST_JEV_REPLY_MIN_CHARS',
     'FAST_JEV_COOLDOWN_TOKENS',
     'FAST_JEV_COMPACT_AT_PERCENT',
     'FAST_JEV_MEASURE_NATIVE_SUMMARY',
+    'FAST_JEV_LOG_DECISIONS',
   ]);
   it('pins the omp adapter to the same environment names', () => {
     const omp = readFileSync(new URL('../omp/index.ts', import.meta.url), 'utf8');

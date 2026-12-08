@@ -29,6 +29,7 @@ export const NUMERIC_ENV: ReadonlyArray<readonly [string, string]> = [
 export const BOOL_ENV: ReadonlyArray<readonly [string, string]> = [
   ['FAST_JEV_REQUIRE_KEEP_SIGNAL', 'requireKeepSignal'],
   ['FAST_JEV_MEASURE_NATIVE_SUMMARY', 'measureNativeSummary'],
+  ['FAST_JEV_LOG_DECISIONS', 'logDecisions'],
 ];
 
 /** A `1`/`0`/`true`/`yes` spelling; anything else (including `''`) is unset. */

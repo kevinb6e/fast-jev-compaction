@@ -56,6 +56,12 @@
       "description": "On a replaced compaction, also run the built-in summarizer to record its message and token size in the measurement. Costs an extra built-in compaction call, so it is off by default.",
       "default": false
     },
+    "logDecisions": {
+      "type": "boolean",
+      "title": "Log Jev decisions",
+      "description": "Log one per-call decisions line with both keep probabilities for each compaction. Off by default to keep routine transcript logs quiet; also reads FAST_JEV_LOG_DECISIONS.",
+      "default": false
+    },
     "metricsPath": {
       "type": "string",
       "title": "Metrics file",
@@ -75,7 +81,7 @@
       "type": "number",
       "title": "Truncated tool result head",
       "description": "Characters of a tool result kept when Jev decides its full output is no longer needed; 0 keeps only the note.",
-      "default": 300
+      "default": 150
     },
     "model": {
       "type": "string",
