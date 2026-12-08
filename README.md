@@ -195,6 +195,19 @@ configuration.
 Jev failures, malformed answers, a missing key, or a history that cannot be
 fitted throw; the caller (or the harness adapter) decides what to fall back to.
 
+### Fallback gate
+
+Adapters measure the shrink before replacing the host's summary:
+`reduction = (charsBefore - charsAfter) / charsBefore`, counting message text,
+tool input and tool output. Claude Code, Pi and omp fall back when the ratio is
+below `minReductionRatio` (`0.45` by default), when Jev fails or the history
+cannot be fitted, or — when `requireKeepSignal` is on — if every judged call
+was dropped. A 2% reduction under a 25% floor therefore uses the built-in
+summary even though Jev answered. OpenCode prunes continuously, so it has no
+result to reject. `measureNativeSummary` is off by default: the built-in
+summarizer runs only on fallback, not after a successful replace. The decision
+log prints before the gate, so a fallback can look like two passes.
+
 ## Providers
 
 Jev is served by TypeSafe, and also hosted on OpenRouter, OpenCode Console and
