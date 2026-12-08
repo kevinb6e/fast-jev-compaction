@@ -512,7 +512,11 @@ describe('extension entry point', () => {
   it('ignores an overlapping compaction while one is running', async () => {
     const savedFetch = globalThis.fetch;
     const savedProvider = process.env.FAST_JEV_PROVIDER;
+    const savedPreserve = process.env.FAST_JEV_PRESERVE_RECENT;
     process.env.FAST_JEV_PROVIDER = 'zen';
+    // One recent message keeps the fixture's tool calls judgeable; the default
+    // pins the whole six-message fixture, so no Jev request would run.
+    process.env.FAST_JEV_PRESERVE_RECENT = '1';
     let active = 0;
     let maxActive = 0;
     globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -544,6 +548,8 @@ describe('extension entry point', () => {
       globalThis.fetch = savedFetch;
       if (savedProvider === undefined) delete process.env.FAST_JEV_PROVIDER;
       else process.env.FAST_JEV_PROVIDER = savedProvider;
+      if (savedPreserve === undefined) delete process.env.FAST_JEV_PRESERVE_RECENT;
+      else process.env.FAST_JEV_PRESERVE_RECENT = savedPreserve;
     }
   });
 });
