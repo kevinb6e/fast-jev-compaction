@@ -86,7 +86,8 @@ describe('options', () => {
       preserveRecentMessages: 6,
       maxStateTokens: 25_000,
       maxRequestTokens: 30_000,
-      truncateHeadChars: 300,
+      truncateHeadChars: 150,
+      salvageMaxChars: 600,
     });
     expect(resolveOptions({
       keepThreshold: Number.NaN,

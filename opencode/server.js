@@ -1,3 +1,89 @@
+// src/redact.ts
+var REDACTED = "[REDACTED]";
+var CREDENTIAL_TAIL = "(?:tokens?|secrets?|passwords?|passwd|pwd|api[_-]?keys?|apikey|authorization|auth|cookies?|credentials?|passphrase|sessions?|session[_-]?keys?|private[_-]?keys?|signing[_-]?keys?)";
+var CREDENTIAL_NAME = `(?:(?:access|refresh|id|auth|api|client|private|session|x|bearer|github|openai|aws)[_-]?)?(?:[A-Za-z][A-Za-z0-9]*[_-])?${CREDENTIAL_TAIL}`;
+var PREFIX_TOKENS = /(?:sk-or-|sk-|ghp_|github_pat_|xox[a-z]*[-_]?|AKIA)[A-Za-z0-9_-]{6,}/g;
+var JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g;
+var URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)([^\s/@:]+):([^\s/@]+)@/gi;
+var AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
+var QUOTED_DOUBLE = new RegExp(`("?${CREDENTIAL_NAME}"?\\s*[:=]\\s*)"[^"\\r\\n]*"`, "gi");
+var QUOTED_SINGLE = new RegExp(`('?${CREDENTIAL_NAME}'?\\s*[:=]\\s*)'[^'\\r\\n]*'`, "gi");
+var UNQUOTED = new RegExp(
+  `(?<![\\w-])(${CREDENTIAL_NAME})(?![\\w-])(\\s*[:=]\\s*)(?!(?:Bearer|Basic)\\b)([^\\s,;"'\`}\\]]+)`,
+  "gi"
+);
+var FLAG = new RegExp(
+  `(--${CREDENTIAL_NAME})(?![\\w-])([=\\s]+)(?!(?:Bearer|Basic)\\b)([^\\s,;"'\`}\\]]+)`,
+  "gi"
+);
+function redactPem(text) {
+  const beginMarker = "-----BEGIN ";
+  const keyMarker = "PRIVATE KEY-----";
+  let from = 0;
+  let out = "";
+  while (from < text.length) {
+    const begin = text.indexOf(beginMarker, from);
+    if (begin < 0) break;
+    const header = text.slice(begin, begin + 160);
+    const labelEnd = header.indexOf(keyMarker);
+    const lineEnd = header.indexOf("\n");
+    if (labelEnd < 0 || labelEnd > 120 || lineEnd >= 0 && labelEnd > lineEnd) {
+      out += text.slice(from, begin + beginMarker.length);
+      from = begin + beginMarker.length;
+      continue;
+    }
+    const label = header.slice(beginMarker.length, labelEnd + keyMarker.length);
+    const end = text.indexOf(`-----END ${label}`, begin + label.length + beginMarker.length);
+    if (end < 0) {
+      out += text.slice(from, begin + beginMarker.length);
+      from = begin + beginMarker.length;
+      continue;
+    }
+    const close = text.indexOf("-----", end + 8);
+    const after = close < 0 ? text.length : close + 5;
+    out += `${text.slice(from, begin)}${REDACTED}`;
+    from = after;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function removeExact(text, exactValues) {
+  if (!exactValues || exactValues.length === 0) return text;
+  const literals = [...new Set(exactValues.filter((value) => typeof value === "string" && value.length >= 4))].sort((a, b) => b.length - a.length);
+  if (literals.length === 0) return text;
+  return text.replace(new RegExp(literals.map(escapeRegex).join("|"), "g"), REDACTED);
+}
+function redactText(text, exactValues) {
+  if (typeof text !== "string" || text.length === 0) return text;
+  let redacted = redactPem(text);
+  redacted = redacted.replace(PREFIX_TOKENS, REDACTED);
+  redacted = redacted.replace(JWT, REDACTED);
+  redacted = redacted.replace(URL_USERINFO, `$1${REDACTED}@`);
+  redacted = redacted.replace(AUTH_SCHEME, `$1 ${REDACTED}`);
+  redacted = redacted.replace(QUOTED_DOUBLE, `$1"${REDACTED}"`);
+  redacted = redacted.replace(QUOTED_SINGLE, `$1'${REDACTED}'`);
+  redacted = redacted.replace(UNQUOTED, `$1$2${REDACTED}`);
+  redacted = redacted.replace(FLAG, `$1$2${REDACTED}`);
+  return removeExact(redacted, exactValues);
+}
+function redactDeep(value, exactValues) {
+  const seen = /* @__PURE__ */ new WeakSet();
+  const walk = (input) => {
+    if (typeof input === "string") return redactText(input, exactValues);
+    if (input === null || typeof input !== "object") return input;
+    if (seen.has(input)) return input;
+    seen.add(input);
+    if (Array.isArray(input)) return input.map(walk);
+    if (Object.getPrototypeOf(input) !== Object.prototype) return input;
+    const copy = {};
+    for (const [key, entry] of Object.entries(input)) copy[key] = walk(entry);
+    return copy;
+  };
+  return walk(value);
+}
+
 // src/request.ts
 var SYSTEM_ONE_URL = "https://api.typesafe.ai/v1/systemone";
 var OPENROUTER_SYSTEM_ONE_URL = "https://openrouter.ai/api/v1/systemone";
@@ -91,8 +177,10 @@ function buildJevRequest(params, state, questions) {
     },
     body: JSON.stringify({
       model: params.model ?? defaultModelFor(params.provider ?? "typesafe"),
-      state,
-      questions
+      // The key stays in the authorization header; only the JSON payload is
+      // redacted. No caller's state, questions or message objects are mutated.
+      state: redactDeep(state, params.apiKey ? [params.apiKey] : []),
+      questions: redactDeep(questions, params.apiKey ? [params.apiKey] : [])
     })
   };
 }
@@ -119,9 +207,95 @@ function noulAnswer(answers, name) {
   return answer.noul;
 }
 
+// src/salvage.ts
+var HEADER = "[fast-jev-compaction salvaged identifiers from the dropped result (redacted):";
+var FOOTER = "\n]";
+var ASSIGNED = /(\b[A-Z][A-Z0-9_]*\b|\b[A-Za-z][A-Za-z0-9_-]*(?:token|secret|password|key|auth|cookie))\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi;
+function clean(line) {
+  return line.replace(/\s+/g, " ").trim();
+}
+function keepSafe(line) {
+  return redactText(line.replace(ASSIGNED, "$1"));
+}
+function collect(text) {
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (kind, value, max = 160) => {
+    const safe = keepSafe(clean(value)).slice(0, max);
+    if (!safe) return;
+    const key = `${kind}:${safe}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push(`${kind}: ${safe}`);
+  };
+  for (const match of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)\]]+/gi)) add("url", match[0]);
+  for (const match of text.matchAll(/\b[A-Za-z]:[\\/][A-Za-z0-9._~+@%:\\/-]+/g)) {
+    add("path", match[0]);
+  }
+  for (const match of text.matchAll(/(?<![\w:\\\\/])\/[A-Za-z0-9._~+@%:\\/-]+/g)) {
+    add("path", match[0]);
+  }
+  const uuids = [];
+  for (const match of text.matchAll(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi)) {
+    uuids.push(match[0]);
+    add("uuid", match[0]);
+  }
+  for (const match of text.matchAll(/\b[0-9a-f]{7,40}\b/gi)) {
+    if (uuids.some((uuid) => uuid.toLowerCase().includes(match[0].toLowerCase()))) continue;
+    add("sha", match[0]);
+  }
+  for (const match of text.matchAll(
+    /(?:process\.env\.|\$\{)([A-Z][A-Z0-9_]{2,})\}?/g
+  )) {
+    if (match[1]) add("env", match[1]);
+  }
+  for (const match of text.matchAll(/\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b/g)) add("env", match[0]);
+  for (const match of text.matchAll(
+    /\b(exit(?:\s+code)?|status|code)\s*[:=]?\s*(-?\d+)\b/gi
+  )) {
+    if (match[1] && match[2]) add("exit", `${match[1].toLowerCase()} ${match[2]}`);
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/(?:FAIL(?:ED|URE)?|Error:|Exception|panic:|fatal:)/i.test(line)) {
+      add("failure", line, 200);
+    }
+  }
+  return items;
+}
+function salvageIdentifiers(text, maxChars = 600) {
+  if (typeof text !== "string" || text.length === 0) return "";
+  if (!Number.isFinite(maxChars) || maxChars <= 0) return "";
+  try {
+    const items = collect(text);
+    if (items.length === 0 || HEADER.length + FOOTER.length > maxChars) return "";
+    const out = [HEADER];
+    let used = HEADER.length;
+    let index = 0;
+    for (; index < items.length; index += 1) {
+      const line = `
+- ${items[index]}`;
+      if (used + line.length + FOOTER.length > maxChars) break;
+      out.push(line);
+      used += line.length;
+    }
+    if (index < items.length) {
+      const marker = `
+[\u2026 ${items.length - index} more]`;
+      if (used + marker.length + FOOTER.length <= maxChars) {
+        out.push(marker);
+        used += marker.length;
+      }
+    }
+    out.push("]");
+    return out.join("");
+  } catch {
+    return "";
+  }
+}
+
 // src/state.ts
-var STATE_CONTEXT = "A coding assistant conversation is being compacted to free context. `history` is the whole conversation so far, oldest first; tool outputs are replaced by a short `result` note and long texts may be abridged. Each question asks whether one tool call, or the full output of that call, still needs to stay in the history verbatim. Whatever is not kept is deleted permanently, but the assistant can always re-run a tool or re-read a file.";
-var STATE_CONTEXT_TEXT = " Other questions ask the same about a block of text the harness injected (a skill body, command output, a report or reminder, shown as an `[xN: \u2026]` note) or the full wording of a long assistant reply (marked `text_block`); a skill can be reloaded and a command re-run.";
+var STATE_CONTEXT = "A coding assistant conversation is being compacted to free context. `history` is the whole conversation so far, oldest first; tool outputs are replaced by a short `result` note and long texts may be abridged. Each question asks about one tool call. Answer from what the assistant is still working on and what it will need next.";
+var STATE_CONTEXT_TEXT = " Other questions ask the same about a block of text the harness injected (a skill body, command output, a report or reminder, shown as an `[xN: \u2026]` note) or the full wording of a long assistant reply (marked `text_block`); judge by what the assistant still needs to continue.";
 var INPUT_CHARS = [1e3, 200, 60];
 var TEXT_HEAD = 400;
 var TEXT_TAIL = 150;
@@ -547,7 +721,8 @@ var DEFAULT_OPTIONS = {
   maxRequestTokens: 3e4,
   stateCostPerQuestion: 0,
   maxExpandedTokens: 0,
-  truncateHeadChars: 300,
+  truncateHeadChars: 150,
+  salvageMaxChars: 600,
   injectedMinChars: 1e3,
   replyMinChars: 2e3
 };
@@ -584,6 +759,10 @@ function resolveOptions(options = {}) {
       0,
       Math.floor(finite(options.truncateHeadChars, DEFAULT_OPTIONS.truncateHeadChars))
     ),
+    salvageMaxChars: Math.max(
+      0,
+      Math.floor(finite(options.salvageMaxChars, DEFAULT_OPTIONS.salvageMaxChars))
+    ),
     injectedMinChars: Math.max(
       0,
       Math.floor(finite(options.injectedMinChars, DEFAULT_OPTIONS.injectedMinChars))
@@ -598,11 +777,11 @@ function questionsFor(call) {
   return {
     [`call_${call.id}`]: {
       type: "noul",
-      instructions: `Tool call ${call.id} (${call.tool}) should stay in the history: knowing this call was made, with its input, still matters for what the assistant does next`
+      instructions: `The assistant's next steps depend on tool call ${call.id} (${call.tool}): what it did or what it found is still relevant to the open task`
     },
     [`result_${call.id}`]: {
       type: "noul",
-      instructions: `The full output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars) should stay in the history verbatim: the assistant still needs its contents and re-running the tool would not do`
+      instructions: `The assistant will need exact details from the output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars), such as values, paths, errors or ids, that later messages do not restate`
     }
   };
 }
@@ -676,23 +855,26 @@ async function askBatch(asker, state, batch) {
   }
   return { calls, texts };
 }
-function truncatedResultText(text, isError, headChars) {
+function truncatedResultText(text, isError, headChars, salvageMaxChars = 0) {
   if (text.length <= headChars + 120) return text;
   const end = headChars > 0 ? safeCutEnd(text, headChars) : 0;
   const head = end > 0 ? `${text.slice(0, end)}
 ` : "";
-  return `${head}[fast-jev-compaction truncated ${text.length - end} chars of this tool result${isError ? " (error)" : ""}; re-run the tool if needed]`;
+  const note = `[fast-jev-compaction truncated ${text.length - end} chars of this tool result${isError ? " (error)" : ""}; re-run the tool if needed]`;
+  const salvaged = salvageMaxChars > 0 ? salvageIdentifiers(text, salvageMaxChars) : "";
+  return `${head}${note}${salvaged ? `
+${salvaged}` : ""}`;
 }
-function applyDecisions(messages, decisions, calls, headChars) {
+function applyDecisions(messages, decisions, calls, headChars, maxChars = 0) {
   const byId = new Map(calls.map((call) => [call.id, call]));
   const actions = /* @__PURE__ */ new Map();
   for (const decision of decisions) {
     const call = byId.get(decision.id);
     if (call && decision.action !== "keep") actions.set(call.tool_use_id, decision.action);
   }
-  return applyActions(messages, actions, headChars);
+  return applyActions(messages, actions, headChars, maxChars);
 }
-function applyActions(messages, actions, headChars) {
+function applyActions(messages, actions, headChars, maxChars = 0) {
   const kept = [];
   for (const message of messages) {
     const touched = message.toolUses.some((tool) => actions.has(tool.tool_use_id)) || (message.toolResults ?? []).some((result) => actions.has(result.tool_use_id));
@@ -705,7 +887,8 @@ function applyActions(messages, actions, headChars) {
       const text = truncatedResultText(
         tool.text ?? "",
         tool.isError ?? false,
-        headChars
+        headChars,
+        maxChars
       );
       if ((tool.text ?? "") === text) return tool;
       const copy = {
@@ -719,7 +902,7 @@ function applyActions(messages, actions, headChars) {
     });
     const toolResults = (message.toolResults ?? []).filter((result) => actions.get(result.tool_use_id) !== "drop_call").map((result) => {
       if (actions.get(result.tool_use_id) !== "drop_result") return result;
-      const text = truncatedResultText(result.text, result.isError ?? false, headChars);
+      const text = truncatedResultText(result.text, result.isError ?? false, headChars, maxChars);
       return text === result.text ? result : {
         tool_use_id: result.tool_use_id,
         text,
@@ -814,7 +997,8 @@ async function compact(messages, asker, options = {}) {
     applyTextDecisions(messages, blocks, textDecisions),
     decisions,
     calls,
-    resolved.truncateHeadChars
+    resolved.truncateHeadChars,
+    resolved.salvageMaxChars
   );
   return {
     messages: kept,

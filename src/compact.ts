@@ -1,4 +1,5 @@
 import { noulAnswer } from './request.js';
+import { salvageIdentifiers } from './salvage.js';
 import { collectToolCalls, estimateTokens, fitState, safeCutEnd } from './state.js';
 import {
   applyTextDecisions,
@@ -34,7 +35,8 @@ export const DEFAULT_OPTIONS: ResolvedCompactOptions = {
   maxRequestTokens: 30_000,
   stateCostPerQuestion: 0,
   maxExpandedTokens: 0,
-  truncateHeadChars: 300,
+  truncateHeadChars: 150,
+  salvageMaxChars: 600,
   injectedMinChars: 1000,
   replyMinChars: 2000,
 };
@@ -77,6 +79,10 @@ export function resolveOptions(options: CompactOptions = {}): ResolvedCompactOpt
       0,
       Math.floor(finite(options.truncateHeadChars, DEFAULT_OPTIONS.truncateHeadChars)),
     ),
+    salvageMaxChars: Math.max(
+      0,
+      Math.floor(finite(options.salvageMaxChars, DEFAULT_OPTIONS.salvageMaxChars)),
+    ),
     injectedMinChars: Math.max(
       0,
       Math.floor(finite(options.injectedMinChars, DEFAULT_OPTIONS.injectedMinChars)),
@@ -93,11 +99,11 @@ export function questionsFor(call: ToolCall): JevQuestions {
   return {
     [`call_${call.id}`]: {
       type: 'noul',
-      instructions: `Tool call ${call.id} (${call.tool}) should stay in the history: knowing this call was made, with its input, still matters for what the assistant does next`,
+      instructions: `The assistant's next steps depend on tool call ${call.id} (${call.tool}): what it did or what it found is still relevant to the open task`,
     },
     [`result_${call.id}`]: {
       type: 'noul',
-      instructions: `The full output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars) should stay in the history verbatim: the assistant still needs its contents and re-running the tool would not do`,
+      instructions: `The assistant will need exact details from the output of tool call ${call.id} (${call.tool}, ${call.resultChars} chars), such as values, paths, errors or ids, that later messages do not restate`,
     },
   };
 }
@@ -221,19 +227,31 @@ async function askBatch(
   return { calls, texts };
 }
 
-/** A dropped result: its first `headChars` characters plus a one-line note. */
-export function truncatedResultText(text: string, isError: boolean, headChars: number): string {
+/**
+ * A dropped result: its first `headChars` characters, a one-line note, and a
+ * capped salvaged block when `salvageMaxChars` is positive. Direct callers that
+ * omit `salvageMaxChars` get the old note with no block.
+ */
+export function truncatedResultText(
+  text: string,
+  isError: boolean,
+  headChars: number,
+  salvageMaxChars = 0,
+): string {
   if (text.length <= headChars + 120) return text;
   const end = headChars > 0 ? safeCutEnd(text, headChars) : 0;
   const head = end > 0 ? `${text.slice(0, end)}\n` : '';
-  return `${head}[fast-jev-compaction truncated ${text.length - end} chars of this tool result${
+  const note = `[fast-jev-compaction truncated ${text.length - end} chars of this tool result${
     isError ? ' (error)' : ''
   }; re-run the tool if needed]`;
+  const salvaged = salvageMaxChars > 0 ? salvageIdentifiers(text, salvageMaxChars) : '';
+  return `${head}${note}${salvaged ? `\n${salvaged}` : ''}`;
 }
 
 /**
  * Rebuilds the conversation from the decisions. A dropped call disappears
- * together with its result; a dropped result keeps a bounded head and note.
+ * together with its result; a dropped result keeps a bounded head, note and
+ * (when `maxChars` is positive) a capped salvaged block.
  * Messages that lose all their content are removed; untouched messages are
  * returned as the same objects they came in as.
  */
@@ -242,6 +260,7 @@ export function applyDecisions(
   decisions: readonly CallDecision[],
   calls: readonly ToolCall[],
   headChars: number,
+  maxChars = 0,
 ): Message[] {
   const byId = new Map(calls.map((call) => [call.id, call]));
   const actions = new Map<string, CallDecision['action']>();
@@ -249,12 +268,13 @@ export function applyDecisions(
     const call = byId.get(decision.id);
     if (call && decision.action !== 'keep') actions.set(call.tool_use_id, decision.action);
   }
-  return applyActions(messages, actions, headChars);
+  return applyActions(messages, actions, headChars, maxChars);
 }
 
 /**
  * `applyDecisions` keyed by `tool_use_id`: `drop_call` removes the tool_use
- * and its tool_result, `drop_result` truncates the result to `headChars`,
+ * and its tool_result, `drop_result` truncates the result to `headChars`
+ * plus up to `maxChars` of salvaged identifiers,
  * `keep` (or no entry) leaves the call alone. Messages that lose all their
  * content are removed; untouched messages are the same objects.
  */
@@ -262,6 +282,7 @@ export function applyActions(
   messages: readonly Message[],
   actions: ReadonlyMap<string, CallAction>,
   headChars: number,
+  maxChars = 0,
 ): Message[] {
   const kept: Message[] = [];
   for (const message of messages) {
@@ -280,6 +301,7 @@ export function applyActions(
           tool.text ?? '',
           tool.isError ?? false,
           headChars,
+          maxChars,
         );
         if ((tool.text ?? '') === text) return tool;
         const copy: ToolUse = {
@@ -295,7 +317,7 @@ export function applyActions(
       .filter((result) => actions.get(result.tool_use_id) !== 'drop_call')
       .map((result) => {
         if (actions.get(result.tool_use_id) !== 'drop_result') return result;
-        const text = truncatedResultText(result.text, result.isError ?? false, headChars);
+        const text = truncatedResultText(result.text, result.isError ?? false, headChars, maxChars);
         return text === result.text
           ? result
           : {
@@ -437,6 +459,7 @@ export async function compact(
     decisions,
     calls,
     resolved.truncateHeadChars,
+    resolved.salvageMaxChars,
   );
   return {
     messages: kept,

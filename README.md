@@ -192,6 +192,27 @@ configuration.
    removed, untouched messages are returned as the same objects, and no result
    is ever left without its call.
 
+A dropped result keeps its head, a one-line note, and up to `salvageMaxChars`
+(600) of identifiers found anywhere in the full result: paths, URLs, git SHAs,
+UUIDs, env var names, exit codes and failure lines. The block is marked as
+salvaged rather than verbatim, assigned values are stripped (`TOKEN=…` keeps
+only `TOKEN`), and any error leaves the plain head. `salvageMaxChars: 0` with
+`truncateHeadChars: 300` reproduces the old output.
+
+Before a request is serialized, `buildJevRequest` redacts high-confidence
+credentials from the state and questions: known token prefixes, JWTs, PEM
+private keys, `Bearer`/`Basic` values, URL userinfo, and credential-shaped
+assignments or flags. Field names and surrounding text survive as
+`[REDACTED]`. This is pattern-based, not a trust boundary: values below the
+length floors, `user:pass@host` without a scheme, and unlabelled free-form text
+are not caught. The API key itself only ever travels in the authorization
+header, and the original transcript is never modified.
+
+The two `noul` questions ask what the assistant still needs for the open task
+instead of stating that a tool can always be re-run. Wording steers Jev's
+probabilities, so `keepThreshold` should be re-benchmarked against real
+transcripts after any wording change.
+
 Jev failures, malformed answers, a missing key, or a history that cannot be
 fitted throw; the caller (or the harness adapter) decides what to fall back to.
 
@@ -305,7 +326,7 @@ built-in default**. Pi and omp share an extension and read the environment.
 | `FAST_JEV_MAX_REQUEST_TOKENS` | request budget (`30000`) |
 | `FAST_JEV_MAX_IN_FLIGHT` | concurrent Jev requests (`2`; raise only for endpoints with wider quotas) |
 | `FAST_JEV_RATE_LIMIT_COOLDOWN_MS` | wait after an unqualified 429 (`61000`) |
-| `FAST_JEV_TRUNCATE_HEAD_CHARS` | tool-result head kept (`300`) |
+| `FAST_JEV_TRUNCATE_HEAD_CHARS` | tool-result head kept (`150`) |
 | `FAST_JEV_INJECTED_MIN_CHARS` / `FAST_JEV_REPLY_MIN_CHARS` | text-block floors (library) |
 | `FAST_JEV_MAX_SUMMARY_TOKENS` | summary ceiling (`0` = context minus `FAST_JEV_MIN_REDUCTION`, min `16384`; Pi/omp) |
 | `FAST_JEV_REQUIRE_KEEP_SIGNAL` | refuse an all-drop run (`false`; `true/1/yes`) |
@@ -454,7 +475,8 @@ relying on the environment. Never commit the key or put it in a source file.
 | `preserveRecentMessages` | `6` | Newest messages never touched (the first is always kept) |
 | `maxStateTokens` | from the model | Estimated token ceiling for the state (25k for `jev-latest`) |
 | `maxRequestTokens` | from the model | Estimated ceiling for state plus one batch of questions (30k for `jev-latest`) |
-| `truncateHeadChars` | `300` | Characters of a dropped tool result retained before its note |
+| `truncateHeadChars` | `150` | Characters of a dropped tool result retained before its note |
+| `salvageMaxChars` | `600` | Cap on identifiers salvaged from a dropped result; `0` keeps the head only |
 | `injectedMinChars` | `1000` | Injected blocks (skill bodies, command output, reminders) at least this long are judged by Jev; `0` leaves all text alone |
 | `replyMinChars` | `2000` | Assistant replies at least this long may be abridged to head and tail; `0` never abridges |
 
@@ -533,9 +555,10 @@ See [Providers](#providers).
   result is safe to delete. The assistant can always re-run the tool.
 - The full state is repeated with every request, so a history near the state
   ceiling costs one request per handful of questions.
-- Nothing is redacted. The state sent to Jev carries your prompts, tool inputs
-  and abridged text, so a secret pasted into a prompt or a tool input leaves the
-  machine. Tool *outputs* are replaced by a note and do not.
+- Redaction is pattern-based, not a guarantee. The state sent to Jev carries
+  your prompts, tool inputs and abridged text, with high-confidence credentials
+  replaced by `[REDACTED]`; an unlabelled secret can still leave the machine.
+  Tool *outputs* are replaced by a note and do not.
 
 ## Development
 
