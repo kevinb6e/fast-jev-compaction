@@ -1,3 +1,4 @@
+import { redactDeep } from './redact.js';
 import type { JevAnswer, JevQuestions, JevResponse, JevState } from './types.js';
 
 export const SYSTEM_ONE_URL = 'https://api.typesafe.ai/v1/systemone';
@@ -272,8 +273,10 @@ export function buildJevRequest(
     },
     body: JSON.stringify({
       model: params.model ?? defaultModelFor(params.provider ?? 'typesafe'),
-      state,
-      questions,
+      // The key stays in the authorization header; only the JSON payload is
+      // redacted. No caller's state, questions or message objects are mutated.
+      state: redactDeep(state, params.apiKey ? [params.apiKey] : []),
+      questions: redactDeep(questions, params.apiKey ? [params.apiKey] : []),
     }),
   };
 }

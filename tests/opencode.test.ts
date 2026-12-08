@@ -156,7 +156,7 @@ describe('readPrunerOptions', () => {
       compactAtPercent: 60,
       contextTokens: 200_000,
       checkpointTokens: 40_000,
-      truncateHeadChars: 300,
+      truncateHeadChars: 150,
     });
     expect(readPrunerOptions({}, {}).provider).toBe('zen');
   });
@@ -224,7 +224,7 @@ describe('SessionPruner', () => {
     expect(first.tokensAfter).toBeLessThan(first.tokensBefore);
     const applied = (await import('../src/compact.js')).applyActions(messages, first.actions, options.truncateHeadChars);
     expect(applied.map((m) => m.toolUses.map((t) => t.tool_use_id))).toEqual([[], ['c2'], [], ['c3'], [], []]);
-    expect(applied[1]?.toolUses[0]?.text).toMatch(/^b{300}\n\[fast-jev-compaction truncated 2700 chars/);
+    expect(applied[1]?.toolUses[0]?.text).toMatch(/^b{150}\n\[fast-jev-compaction truncated 2850 chars/);
 
     const again = await pruner.prune('s', messages);
     expect(again.reason).toBe('no_new_calls');
@@ -619,7 +619,7 @@ describe('OpenCode 2 adapter', () => {
       expect(compaction.result?.summary).toContain('[User]: Fix the failing test.');
       expect(compaction.result?.summary).toContain('[Assistant tool call]: bash({"command":"npm test"})');
       expect(compaction.result?.summary).not.toContain(big('a'));
-      expect(compaction.result?.summary).toContain(`${'b'.repeat(300)}\n[fast-jev-compaction truncated`);
+      expect(compaction.result?.summary).toContain(`${'b'.repeat(150)}\n[fast-jev-compaction truncated`);
       expect(compaction.result?.metadata).toMatchObject({ 'fast-jev-compaction': { messages: 6, requests: 1 } });
 
       // Same session as the context pass: remembered drops carry over, the newest head messages stay pinned.

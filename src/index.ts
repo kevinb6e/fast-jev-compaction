@@ -7,3 +7,5 @@ export * from './compact.js';
 export * from './text.js';
 export * from './render.js';
 export * from './messages.js';
+export * from './redact.js';
+export * from './salvage.js';

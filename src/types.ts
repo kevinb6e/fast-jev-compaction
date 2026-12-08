@@ -147,8 +147,10 @@ export interface CompactOptions {
   stateCostPerQuestion?: number;
   /** Ceiling on state tokens repeated across questions in one request. 0 means no limit. */
   maxExpandedTokens?: number;
-  /** Characters of a dropped tool result to retain. Default 300. */
+  /** Characters of a dropped tool result to retain. Default 150. */
   truncateHeadChars?: number;
+  /** Cap on identifiers salvaged from a dropped result. Default 600; 0 disables. */
+  salvageMaxChars?: number;
   /** Injected blocks (skills, command output, reminders) at least this long are judged by Jev; 0 leaves all text alone. Default 1000. */
   injectedMinChars?: number;
   /** Assistant replies at least this long may be abridged to head and tail; 0 never abridges. Default 2000. */
@@ -165,6 +167,7 @@ export interface ResolvedCompactOptions {
   stateCostPerQuestion: number;
   maxExpandedTokens: number;
   truncateHeadChars: number;
+  salvageMaxChars: number;
   injectedMinChars: number;
   replyMinChars: number;
 }
