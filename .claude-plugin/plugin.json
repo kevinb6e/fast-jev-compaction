@@ -24,7 +24,7 @@
       "type": "number",
       "title": "Keep threshold",
       "description": "Minimum Jev probability that a tool call or tool result is still needed; below it the item is removed.",
-      "default": 0.5
+      "default": 0.6
     },
     "preserveRecentMessages": {
       "type": "number",
@@ -42,7 +42,7 @@
       "type": "number",
       "title": "Minimum reduction ratio",
       "description": "Minimum estimated character reduction required to replace history.",
-      "default": 0.25
+      "default": 0.45
     },
     "requireKeepSignal": {
       "type": "boolean",
